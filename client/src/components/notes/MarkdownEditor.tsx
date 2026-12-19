@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
 import { toast } from "sonner";
 import { uploadResource } from "@/lib/api";
@@ -18,6 +18,11 @@ interface MarkdownEditorProps {
   className?: string;
   /** Called with the number of uploads in progress whenever it changes */
   onUploadsChange?: (pending: number) => void;
+  /**
+   * Called when an upload ends after the editor has closed (e.g. Preview mode or switching notes):
+   * the owner of the text swaps `placeholder` for `link` (empty when the upload failed)
+   */
+  onDetachedUpload?: (link: string, placeholder: string) => void;
   /** The text is HTML (an HTML note): uploaded files are inserted as `<img>` / `<a>` instead of Markdown */
   html?: boolean;
   /** The note being edited; the "Link to note" picker leaves it out */
@@ -117,20 +122,38 @@ const markdownHighlight = HighlightStyle.define([
  * Files dropped or pasted into it are uploaded as Joplin resources and linked at that position.
  */
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(
-  { value, onChange, autoFocus, className, onUploadsChange, html = false, noteId },
+  { value, onChange, autoFocus, className, onUploadsChange, onDetachedUpload, html = false, noteId },
   ref
 ) {
   const viewRef = useRef<EditorView | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pendingRef = useRef(0);
   const onUploadsChangeRef = useRef(onUploadsChange);
-  onUploadsChangeRef.current = onUploadsChange;
+  const onDetachedUploadRef = useRef(onDetachedUpload);
   const htmlRef = useRef(html);
-  htmlRef.current = html;
+
+  useEffect(() => {
+    onUploadsChangeRef.current = onUploadsChange;
+    onDetachedUploadRef.current = onDetachedUpload;
+    htmlRef.current = html;
+  }, [onUploadsChange, onDetachedUpload, html]);
 
   const uploadFiles = useCallback((files: File[], at?: number) => {
     const view = viewRef.current;
     if (!view || files.length === 0) return;
+
+    /** Swaps a placeholder for its final text, wherever edits have moved it */
+    const replaceToken = (token: string, text: string) => {
+      const activeView = viewRef.current;
+      // A closed editor's view is detached from the page; the placeholder now lives in the note text only
+      if (!activeView?.dom.isConnected) {
+        onDetachedUploadRef.current?.(text, token);
+        return;
+      }
+      const from = activeView.state.doc.toString().indexOf(token);
+      if (from < 0) return;
+      activeView.dispatch({ changes: { from, to: from + token.length, insert: text } });
+    };
 
     let pos = at ?? view.state.selection.main.head;
     for (const file of files) {
@@ -160,15 +183,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         });
     }
   }, []);
-
-  /** Swaps a placeholder for its final text, wherever edits have moved it */
-  const replaceToken = (token: string, text: string) => {
-    const view = viewRef.current;
-    if (!view) return;
-    const from = view.state.doc.toString().indexOf(token);
-    if (from < 0) return;
-    view.dispatch({ changes: { from, to: from + token.length, insert: text } });
-  };
 
   useImperativeHandle(ref, () => ({ insertFiles: (files) => uploadFiles(files) }), [uploadFiles]);
 
